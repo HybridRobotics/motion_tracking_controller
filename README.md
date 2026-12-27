@@ -5,8 +5,8 @@
 [[Video]](https://youtu.be/RS_MtKVIAzY)
 
 This repository provides the inference pipeline for motion tracking policies in BeyondMimic. The pipeline is implemented
-in C++ using the ONNX CPU inference engine. Model parameters (joint order, impedance, etc.)
-are stored in ONNX metadata, and the reference motion is returned via the `forward()` function.
+in C++ using the ONNX CPU inference engine. One ONNX file holds everything: the policy, the reference motion, which it
+returns for a time step beside the action, and in its metadata the model parameters (joint order, impedance, etc.).
 See [this script](https://github.com/HybridRobotics/whole_body_tracking/blob/main/source/whole_body_tracking/whole_body_tracking/utils/exporter.py)
 for details on exporting models.
 
@@ -45,8 +45,8 @@ sudo apt-get install ros-jazzy-unitree-systems
 
 ### Build Package
 
-After installing `legged_control2`, you can build this package. You’ll also need the
-`unitree_bringup` repo, which contains utilities not included in the pre-built binaries.
+This version needs `legged_control2` 4.0.0 or newer. If you have an older one, run `sudo apt update && sudo apt upgrade`,
+pull this repo, delete the folders `build` and `install` of your workspace, and build again.
 
 Create a ROS 2 workspace if you don't have one. Below we use `~/colcon_ws` as an example.
 
@@ -54,11 +54,10 @@ Create a ROS 2 workspace if you don't have one. Below we use `~/colcon_ws` as an
 mkdir -p ~/colcon_ws/src
 ```
 
-Clone two repo into the `src` of workspace.
+Clone this repo into the `src` of workspace.
 
 ```bash
 cd ~/colcon_ws/src
-git clone https://github.com/qiayuanl/unitree_bringup.git
 git clone https://github.com/HybridRobotics/motion_tracking_controller.git
 cd ../
 ```
@@ -69,27 +68,23 @@ Install dependencies automatically:
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
-Build the packages:
+Build the package:
 
 ```bash
-colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelwithDebInfo --packages-up-to unitree_bringup
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelwithDebInfo --packages-up-to motion_tracking_controller
 source install/setup.bash
 ```
 
 ## Basic Usage
 
+The launch files take the ONNX file that the training exports. If your run is on WandB, download the file from the
+`Files` tab of the run first.
+
 ### Sim-to-Sim
 
 We provide a launch file for running the policy in MuJoCo simulation.
 
 ```bash
-# Load policy from WandB
-ros2 launch motion_tracking_controller mujoco.launch.py wandb_path:=<your_wandb_run_path>
-```
-
-```bash
-# OR load policy from local ONNX file (should be absolute or start with `~`)
 ros2 launch motion_tracking_controller mujoco.launch.py policy_path:=<your_onnx_file_path>
 ```
 
@@ -104,12 +99,6 @@ ros2 launch motion_tracking_controller mujoco.launch.py policy_path:=<your_onnx_
 3. Use `ifconfig` to find the `<network_interface>`, (e.g.,`eth0` or `enp3s0`).
 
 ```bash
-# Load policy from WandB
-ros2 launch motion_tracking_controller real.launch.py network_interface:=<network_interface> wandb_path:=<your_wandb_run_path>
-```
-
-```bash
-# OR load policy from local ONNX file (should be absolute or start with `~`)
 ros2 launch motion_tracking_controller real.launch.py network_interface:=<network_interface> policy_path:=<your_onnx_file_name>.onnx
 ```
 
@@ -129,15 +118,22 @@ the [legged_template_controller](https://github.com/qiayuanl/legged_template_con
 Below is an overview of the code structure for this repository:
 
 - **`include`** or **`src`**
-    - **`MotionTrackingController`** Manages observations (like an RL environment) and passes them to the policy.
-
-    - **`MotionOnnxPolicy`** Wraps the neural network, runs inference, and extracts reference motion from the ONNX file.
-
-    - **`MotionCommand`** Defines observation terms aligned with the training code.
-
+    - **`MotionTrackingController`** The whole controller. It inherits from `RlController`, which runs the policy and
+      applies its actions, and adds two things:
+        - `observationTerms()` adds what the policy may observe, as functions by name: the names are those of the
+          training code. The one called `time_step` fills the policy's input of that name, and `network_->output()`
+          returns the reference motion.
+        - `on_activate()` places the reference motion where the robot stands, in the direction that it faces.
 
 - **`launch`**
     - Includes launch files like `mujoco.launch.py` and `real.launch.py` for simulation and real robot execution.
 - **`config`**
-    - Stores configuration files for standby controller and state estimation params.
+    - `controllers.yaml` holds the parameters of the controllers, `joy.yaml` says which controllers a joystick button runs.
 
+## Tests
+
+```bash
+colcon test --packages-select motion_tracking_controller && colcon test-result --verbose
+```
+
+They need no robot and no policy file, and they command nothing outside themselves.

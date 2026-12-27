@@ -1,83 +1,87 @@
 #include "motion_tracking_controller/MotionTrackingController.h"
 
-#include "motion_tracking_controller/MotionCommand.h"
-#include "motion_tracking_controller/MotionObservation.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 namespace legged {
-controller_interface::CallbackReturn MotionTrackingController::on_init() {
-  if (RlController::on_init() != controller_interface::CallbackReturn::SUCCESS) {
-    return controller_interface::CallbackReturn::ERROR;
-  }
-
-  try {
-    auto_declare("motion.start_step", 0);
-  } catch (const std::exception& e) {
-    RCLCPP_ERROR(get_node()->get_logger(), "Exception during init: %s", e.what());
-    return CallbackReturn::ERROR;
-  }
-
-  return controller_interface::CallbackReturn::SUCCESS;
+namespace {
+// The pose with only its rotation about the vertical axis
+pinocchio::SE3 level(const pinocchio::SE3& pose) {
+  const quaternion_t q(pose.rotation());
+  const scalar_t yaw = std::atan2(2 * (q.w() * q.z() + q.x() * q.y()), 1 - 2 * (q.y() * q.y() + q.z() * q.z()));
+  return {quaternion_t(std::cos(yaw / 2), 0, 0, std::sin(yaw / 2)).normalized(), pose.translation()};
 }
 
-controller_interface::CallbackReturn MotionTrackingController::on_configure(const rclcpp_lifecycle::State& previous_state) {
-  const auto policyPath = get_node()->get_parameter("policy.path").as_string();
-  const auto startStep = static_cast<size_t>(get_node()->get_parameter("motion.start_step").as_int());
+// The first two columns of a rotation matrix, row by row
+vector_t firstColumns(const matrix3_t& r) {
+  return (vector_t(6) << r(0, 0), r(0, 1), r(1, 0), r(1, 1), r(2, 0), r(2, 1)).finished();
+}
+}  // namespace
 
-  policy_ = std::make_shared<MotionOnnxPolicy>(policyPath, startStep);
-  policy_->init();
+ObservationTerms MotionTrackingController::observationTerms() {
+  startStep_ = auto_declare("motion.start_step", 0);
+  if (startStep_ < 0) {
+    throw std::invalid_argument("motion.start_step is below 0");
+  }
+  const auto bodies = network_->names("body_names");
+  anchor_ = std::find(bodies.begin(), bodies.end(), network_->text("anchor_body_name")) - bodies.begin();
+  if (anchor_ == bodies.size()) {
+    throw std::runtime_error("The policy's anchor_body_name is not one of its body_names");
+  }
+  const auto numBodies = static_cast<Eigen::Index>(bodies.size());
+  if (network_->output("body_pos_w").size() != 3 * numBodies || network_->output("body_quat_w").size() != 4 * numBodies) {
+    throw std::runtime_error("The policy's motion does not have the bodies of its body_names");
+  }
+  bodyFrames_.clear();
+  for (const auto& body : bodies) {
+    bodyFrames_.push_back(leggedModel()->getFrameIndex(body));
+  }
 
-  auto policy = std::dynamic_pointer_cast<MotionOnnxPolicy>(policy_);
-  cfg_.anchorBody = policy->getAnchorBodyName();
-  cfg_.bodyNames = policy->getBodyNames();
-  RCLCPP_INFO_STREAM(rclcpp::get_logger("MotionTrackingController"), "Load Onnx model from " << policyPath << " successfully !");
+  // What a function returns for each body of the robot, seen from its anchor
+  const auto forBodies = [this](Eigen::Index size, auto function) {
+    return [this, size, function] {
+      vector_t values(size * static_cast<Eigen::Index>(bodyFrames_.size()));
+      for (size_t i = 0; i < bodyFrames_.size(); ++i) {
+        values.segment(size * i, size) = function(robotAnchor().actInv(leggedModel()->getPinData().oMf[bodyFrames_[i]]));
+      }
+      return values;
+    };
+  };
 
-  return RlController::on_configure(previous_state);
+  auto terms = RlController::observationTerms();
+  terms["time_step"] = [this] { return vector_t(vector_t::Constant(1, timeStep_)); };
+  terms["motion"] = [this] {
+    const vector_t position = network_->output("joint_pos"), velocity = network_->output("joint_vel");
+    return (vector_t(position.size() + velocity.size()) << position, velocity).finished();
+  };
+  // motion_ref_* are older names
+  terms["motion_ref_pos_b"] = terms["motion_anchor_pos_b"] = [this] { return vector_t(anchorTarget().translation()); };
+  terms["motion_ref_ori_b"] = terms["motion_anchor_ori_b"] = [this] { return firstColumns(anchorTarget().rotation()); };
+  terms["robot_body_pos"] = forBodies(3, [](const pinocchio::SE3& pose) { return vector_t(pose.translation()); });
+  terms["robot_body_ori"] = forBodies(6, [](const pinocchio::SE3& pose) { return firstColumns(pose.rotation()); });
+  return terms;
 }
 
 controller_interface::CallbackReturn MotionTrackingController::on_activate(const rclcpp_lifecycle::State& previous_state) {
-  if (RlController::on_activate(previous_state) != controller_interface::CallbackReturn::SUCCESS) {
-    return controller_interface::CallbackReturn::ERROR;
-  }
-
-  return controller_interface::CallbackReturn::SUCCESS;
+  RlController::on_activate(previous_state);
+  timeStep_ = startStep_;
+  network_->step();  // only for the motion at the first time step
+  network_->reset();
+  worldToMotion_ = level(robotAnchor()) * level(motionAnchor()).inverse();  // it starts where the robot is, and in its direction
+  return CallbackReturn::SUCCESS;
 }
 
-controller_interface::CallbackReturn MotionTrackingController::on_deactivate(const rclcpp_lifecycle::State& previous_state) {
-  if (RlController::on_deactivate(previous_state) != controller_interface::CallbackReturn::SUCCESS) {
-    return controller_interface::CallbackReturn::ERROR;
-  }
-
-  return controller_interface::CallbackReturn::SUCCESS;
+controller_interface::return_type MotionTrackingController::update(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
+  const auto result = step();  // observes the motion of the last run
+  ++timeStep_;
+  return result;
 }
 
-bool MotionTrackingController::parserCommand(const std::string& name) {
-  if (RlController::parserCommand(name)) {
-    return true;
-  }
-  if (name == "motion") {
-    commandTerm_ = std::make_shared<MotionCommandTerm>(cfg_, std::dynamic_pointer_cast<MotionOnnxPolicy>(policy_));
-    commandManager_->addTerm(commandTerm_);
-    return true;
-  }
-  return false;
-}
-
-bool MotionTrackingController::parserObservation(const std::string& name) {
-  if (RlController::parserObservation(name)) {
-    return true;
-  }
-  if (name == "motion_ref_pos_b" || name == "motion_anchor_pos_b") {
-    observationManager_->addTerm(std::make_shared<MotionAnchorPosition>(commandTerm_));
-  } else if (name == "motion_ref_ori_b" || name == "motion_anchor_ori_b") {
-    observationManager_->addTerm(std::make_shared<MotionAnchorOrientation>(commandTerm_));
-  } else if (name == "robot_body_pos") {
-    observationManager_->addTerm(std::make_shared<RobotBodyPosition>(commandTerm_));
-  } else if (name == "robot_body_ori") {
-    observationManager_->addTerm(std::make_shared<RobotBodyOrientation>(commandTerm_));
-  } else {
-    return false;
-  }
-  return true;
+pinocchio::SE3 MotionTrackingController::motionAnchor() const {
+  const vector3_t position = network_->output("body_pos_w").segment<3>(3 * anchor_);
+  const Eigen::Vector4d wxyz = network_->output("body_quat_w").segment<4>(4 * anchor_);
+  return {quaternion_t(wxyz[0], wxyz[1], wxyz[2], wxyz[3]), position};
 }
 
 }  // namespace legged

@@ -1,0 +1,6 @@
+switch:  # each entry runs its controllers and stops all others but the state estimator; if several match, the last wins
+  - { buttons: [ 5, 0 ], run: [ walking_controller ] }                   # R1 + A
+  - { buttons: [ 4, 0 ], run: [ state_estimator, standby_controller ] }  # L1 + A
+  - { buttons: [ 1 ], run: [ ] }                                         # B
+  - { buttons: [ 9 ], run: [ ] }                                         # left stick
+  - { buttons: [ 6 ], run: [ ] }                                         # Select
