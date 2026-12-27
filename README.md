@@ -136,4 +136,5 @@ Below is an overview of the code structure for this repository:
 colcon test --packages-select motion_tracking_controller && colcon test-result --verbose
 ```
 
-They need no robot and no policy file, and they command nothing outside themselves.
+They need no robot, and they command nothing outside themselves. With `TRACKING_POLICY=<your_onnx_file_path>`, the robot
+also plays the motion of this policy in MuJoCo.

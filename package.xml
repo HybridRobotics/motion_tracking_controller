@@ -17,6 +17,7 @@
     <exec_depend version_gte="1.5.0">unitree_description</exec_depend>
     <!-- mujoco.launch.py also needs mujoco_sim_ros2 and mujoco_ros2_control, which rosdep on a robot does not know -->
 
+    <test_depend version_gte="4.0.0">legged_simulation</test_depend>
     <test_depend>ament_cmake_gtest</test_depend>
     <test_depend>ament_cmake_pytest</test_depend>
 
