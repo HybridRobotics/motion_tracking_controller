@@ -3,16 +3,22 @@
 <package format="3">
     <name>motion_tracking_controller</name>
     <version>1.0.0</version>
-    <description>TODO</description>
-    <maintainer email="TODO@TODO.com">TODO</maintainer>
+    <description>Runs the motion tracking policies of BeyondMimic</description>
+    <maintainer email="liaoqiayuan@gmail.com">Qiayuan Liao</maintainer>
     <license>Apache-2.0</license>
 
     <buildtool_depend>ament_cmake</buildtool_depend>
     <build_depend>ament_cmake_auto</build_depend>
 
-    <depend>legged_rl_controllers</depend>
-    <depend>legged_bringup</depend>
-    <depend>rosbag2-storage-mcap</depend>
+    <depend version_gte="4.0.0">legged_rl_controllers</depend>
+    <depend version_gte="4.0.0">legged_bringup</depend>
+    <exec_depend>ros2bag</exec_depend>
+    <exec_depend>rosbag2_storage_mcap</exec_depend>
+    <exec_depend version_gte="1.5.0">unitree_description</exec_depend>
+    <!-- mujoco.launch.py also needs mujoco_sim_ros2 and mujoco_ros2_control, which rosdep on a robot does not know -->
+
+    <test_depend>ament_cmake_gtest</test_depend>
+    <test_depend>ament_cmake_pytest</test_depend>
 
     <export>
         <build_type>ament_cmake</build_type>

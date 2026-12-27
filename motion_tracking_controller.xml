@@ -3,7 +3,7 @@
            type="legged::MotionTrackingController"
            base_class_type="controller_interface::ControllerInterface">
         <description>
-            Template controller for legged robot.
+            Tracks the reference motion in the policy file.
         </description>
     </class>
 </library>
