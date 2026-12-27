@@ -2,25 +2,21 @@ controller_manager:
   ros__parameters:
     update_rate: 500  # Hz
 
-    state_estimator:
-      type: legged_controllers/StateEstimator
-    standby_controller:
-      type: legged_controllers/StandbyController
-    walking_controller:
-      type: motion_tracking_controller/MotionTrackingController
-
 state_estimator:
   ros__parameters:
+    type: legged_controllers/StateEstimator
     model:
       base_name: "pelvis"
       six_dof_contact_names: [ "LL_FOOT", "LR_FOOT" ]
     estimation:
+      contact:
+        height_sensor_noise: $(if $(var ext_pos_corr) 1.0e+10 0.002)  # The ground may be at any height then
       position:
-        noise: 1e-2
-        frame_id: "mid360_link"
+        topic: "$(if $(var ext_pos_corr) $(var odometry) '')"
 
 standby_controller:
   ros__parameters:
+    type: legged_controllers/StandbyController
     joint_names:
       [ left_hip_pitch_joint, left_hip_roll_joint, left_hip_yaw_joint,
         left_knee_joint, left_ankle_pitch_joint, left_ankle_roll_joint,
@@ -49,4 +45,9 @@ standby_controller:
 
 walking_controller:
   ros__parameters:
-    update_rate: 50 # Remove this line if using Humble!!!
+    type: motion_tracking_controller/MotionTrackingController
+    update_rate: 50
+    policy:
+      path: "$(var policy_path)"
+    motion:
+      start_step: $(var start_step)
